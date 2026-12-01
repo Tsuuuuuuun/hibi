@@ -386,7 +386,7 @@
       icon: ICON('<path d="M3.6 3 12.4 13"/><path d="M12.4 3 3.6 13" stroke-width=".9"/>') },
     { key: 'music', label: 'Apple Music（@music URL）', tpl: '@music URL', pick: 'URL',
       icon: ICON('<path d="M6 12.3V3.7l6-1.3v8.5"/><circle cx="4.2" cy="12.3" r="1.8"/><circle cx="10.2" cy="10.9" r="1.8"/>') },
-    { key: 'map', label: '場所（@map 場所 | 地図のリンク）', tpl: '@map 場所', pick: '場所',
+    { key: 'map', label: '場所（@map 場所 | 地図のリンク | 緯度, 経度）', tpl: '@map 場所', pick: '場所',
       icon: ICON('<path d="M8 1.5a4.5 4.5 0 0 1 4.5 4.5c0 3.3-4.5 8.5-4.5 8.5S3.5 9.3 3.5 6A4.5 4.5 0 0 1 8 1.5Z"/><circle cx="8" cy="6" r="1.6"/>') },
     { key: 'add', label: '追記（@追記 日付）',
       icon: ICON('<path d="M2.5 4h8.5"/><path d="M2.5 7.5h8.5"/><path d="M2.5 11h5"/><path d="M12 8.5v5"/><path d="M9.5 11h5"/>') },

@@ -11,6 +11,7 @@ const CONTENT = path.resolve(ROOT, process.env.HIBI_CONTENT || 'content');
 const OUT = path.resolve(ROOT, process.env.HIBI_OUT || 'site');
 let config; // build() のたびに site.config.json から読み直す
 let homeDay; // 最新の日。/ はこの日のページと同じ内容になる（assets/vt.js が / を日として読むために head へ出す）
+let hasMap; // 地図に載る場所が一つでもあるか。あれば地図ページを作り、末尾に「地図」を出す
 
 // ログ用。ROOT の外（npm run ref の一時ディレクトリ）は絶対パスのまま出す。
 const rel = p => p.startsWith(ROOT + path.sep) ? path.relative(ROOT, p) : p;
@@ -111,7 +112,7 @@ function parseSegment(file, time) {
     if (parsed?.type === 'map') {
       // 場所は本文の流れには置かず、時刻ブロックの属性にする。一つの時刻に一つだけ
       if (seg.place) throw new Error(`@map は一つの時刻に一つだけ（${file} に二つ以上ある）`);
-      seg.place = { name: parsed.name, href: parsed.href };
+      seg.place = { name: parsed.name, href: parsed.href, pos: parsed.pos, hidden: parsed.hidden };
     } else if (parsed) {
       seg.blocks.push(...(Array.isArray(parsed) ? parsed : [parsed]));
     }
@@ -158,10 +159,18 @@ function parseBlock(lines) {
     return { type: 'am', url, cap: parts[1] || '', tall: parts.includes('tall') || !isTrack };
   }
   if (first.startsWith('@map ')) {
-    // 場所の名前と、地図へのリンク。リンクは省いてもよい（名前だけの札になる）
-    const [name, href] = first.slice(5).split('|').map(s => s.trim());
+    // 場所の名前と、続けて「リンク」「座標」「地図なし」を好きな順に。どれも省いてよい。
+    // 位置ではなく形で見分ける（URL ならリンク、「数, 数」なら座標）。リンクなしで座標だけも書ける。
+    const [name, ...rest] = first.slice(5).split('|').map(s => s.trim());
     if (!name) throw new Error(`@map には場所の名前を書く（"${first}" が読めない）`);
-    return { type: 'map', name, href: href || '' };
+    const place = { type: 'map', name, href: '', pos: null, hidden: false };
+    for (const f of rest.filter(Boolean)) {
+      if (/^https?:\/\//.test(f)) place.href = f;
+      else if (f === '地図なし') place.hidden = true;
+      else if (parseLatLng(f)) place.pos = parseLatLng(f);
+      else throw new Error(`@map の「${f}」が読めない（リンク・「緯度, 経度」・「地図なし」のどれかを書く）`);
+    }
+    return place;
   }
   if (/^@(?:x|twitter)\s/i.test(first)) {
     const parts = first.replace(/^@(?:x|twitter)\s+/i, '').split('|').map(s => s.trim());
@@ -214,6 +223,23 @@ const tweetId = s => /^\d+$/.test(s)
 const youtubeId = s => /^[\w-]{11}$/.test(s)
   ? s
   : s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/|embed\/|v\/))([\w-]{11})/)?.[1] || '';
+
+// 「35.6806, 139.7990」の形の座標。緯度・経度の範囲を外れたものは座標と見なさない
+function parseLatLng(s) {
+  const m = String(s).match(/^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*\+?(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  return m ? latLng(m[1], m[2]) : null;
+}
+function latLng(lat, lng) {
+  const p = { lat: Number(lat), lng: Number(lng) };
+  return Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0) ? p : null;
+}
+// 二点のあいだの距離（m）。同じ場所かどうかと、隠す範囲の判定に使う
+function distance(a, b) {
+  const rad = d => d * Math.PI / 180;
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
 
 // 画像は md と同じ日ディレクトリに置き、ファイル名で参照する。URL は日ページの隣になる
 const isRemote = src => /^https?:\/\//.test(src);
@@ -472,6 +498,162 @@ async function expandTco(url) {
   return current;
 }
 
+/* ---------------- 場所（@map）の座標 ---------------- */
+
+const PLACE_CACHE_FILE = path.join(ROOT, '.cache', 'place.json');
+
+// 座標を手で書いていない場所は、地図のリンクから座標を取る。
+// 長い URL なら URL そのものに座標が入っている。共有リンク（maps.app.goo.gl など）はリダイレクトを辿る。
+// Maps Platform の API は使わない（キーも課金も要らない）。リンクごとの結果をキャッシュし、
+// 取れなかったものは警告だけ出して地図に載せない（日ページの札はそのまま出る）。
+async function resolvePlaces(entries) {
+  const places = entries.flatMap(e => e.segs).map(s => s.place)
+    .filter(p => p && !p.hidden && !p.pos && p.href);
+  if (!places.length) return;
+  const cache = fs.existsSync(PLACE_CACHE_FILE) ? JSON.parse(fs.readFileSync(PLACE_CACHE_FILE, 'utf8')) : {};
+
+  const need = [...new Set(places.filter(p => !coordsFromUrl(p.href) && !(p.href in cache)).map(p => p.href))];
+  let fetched = 0;
+  await Promise.all(need.map(async url => {
+    try {
+      cache[url] = { ...await followForCoords(url), fetchedAt: new Date().toISOString().slice(0, 10) };
+      fetched++;
+    } catch (e) {
+      console.warn(`map: 座標を取れない ${url}（${e.message}）。「| 緯度, 経度」を書き足せば地図に載る`);
+    }
+  }));
+  if (fetched) {
+    fs.mkdirSync(path.dirname(PLACE_CACHE_FILE), { recursive: true });
+    fs.writeFileSync(PLACE_CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
+  }
+
+  for (const p of places) {
+    const c = coordsFromUrl(p.href) || cache[p.href];
+    if (c) p.pos = { lat: c.lat, lng: c.lng };
+  }
+}
+
+// 地図の URL に入っている座標を拾う。強いものから順に見る。
+//   !3d緯度!4d経度   … 場所そのものの位置（Google マップの place の URL）
+//   q= / ll= など     … 座標で指した URL（Apple マップの ll= もここ）
+//   /search/緯度,経度 … 座標で検索した URL
+//   @緯度,経度,17z    … 画面の中心。場所の URL ならほぼ場所の位置
+// 同意画面（consent.google.com?continue=…）に飛ばされても、続きの URL が中に入っているので
+// デコードしてから探せば拾える。
+function coordsFromUrl(url) {
+  let s = url;
+  try { s = decodeURIComponent(url); } catch { /* 壊れたエスケープはそのまま探す */ }
+  const n = '(-?\\d{1,3}\\.\\d+)';
+  const patterns = [
+    new RegExp(`!3d${n}!4d${n}`),
+    new RegExp(`[?&](?:q|query|ll|sll|center|destination|daddr)=${n}\\s*,\\s*\\+?${n}`),
+    new RegExp(`/(?:search|place|dir)/${n},\\s*\\+?${n}`),
+    new RegExp(`@${n},${n}`),
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    const p = m && latLng(m[1], m[2]);
+    if (p) return p;
+  }
+  return null;
+}
+
+async function followForCoords(url) {
+  let current = url;
+  for (let i = 0; i < 6; i++) {
+    const res = await fetch(current, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; hibi-build)' },
+    });
+    const next = res.headers.get('location');
+    if (!next) {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // 行き着いた先の本文にしか座標が無いことがある（地図の初期表示の中心として埋まっている）
+      const c = coordsFromHtml((await res.text()).slice(0, 2_000_000));
+      if (c) return c;
+      throw new Error('行き先に座標が見当たらない');
+    }
+    current = new URL(next, current).href;
+    const c = coordsFromUrl(current);
+    if (c) return c;
+  }
+  throw new Error('リダイレクトが多すぎる');
+}
+
+function coordsFromHtml(html) {
+  // Google マップのページは初期表示を [[[距離, 経度, 緯度], …]] の形で埋めている（緯度と経度の順が逆）
+  const m = html.match(/APP_INITIALIZATION_STATE=\[\[\[-?[\d.]+,(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)\]/);
+  if (m) return latLng(m[2], m[1]);
+  // 共有用の静止画（og:image）の center= にも入っている
+  const s = html.match(/center=(-?\d{1,3}\.\d+)(?:%2C|,)(-?\d{1,3}\.\d+)/i);
+  return s ? latLng(s[1], s[2]) : null;
+}
+
+// 地図に載せる場所をまとめる。一つの訪問が一つの時刻ブロック。
+// 同じ名前か、30m 以内なら同じ場所として一本のピンにまとめる（同じ店を書き分けても、同じビルの別の店でも困らないように）。
+// 公開する座標は site.config.json の map.precision の桁で丸め、map.hide の円の中は載せない。
+// 日ページの札と、その日の小さな地図もここで決めた座標（seg.place.at）を使う。
+const SAME_PLACE_M = 30;
+function collectPlaces(entries) {
+  const precision = Number.isInteger(config.map?.precision) ? config.map.precision : 4;
+  const hide = (config.map?.hide || []).map(h => ({ at: parseLatLng(h.near), radius: Number(h.radius) || 0 }));
+  if (hide.some(h => !h.at)) throw new Error('site.config.json の map.hide は { "near": "緯度, 経度", "radius": m } で書く');
+  const round = v => Number(v.toFixed(precision));
+
+  const groups = [];
+  for (const e of entries) {
+    for (const s of e.segs) {
+      const p = s.place;
+      if (!p) continue;
+      p.vid = `${e.iso}-${timeId(s.time)}`;
+      if (p.hidden || !p.pos || hide.some(h => distance(h.at, p.pos) <= h.radius)) continue;
+      p.at = { lat: round(p.pos.lat), lng: round(p.pos.lng) };
+      const visit = { e, s, p };
+      const g = groups.find(g => g.visits.some(v => v.p.name === p.name || distance(v.p.pos, p.pos) <= SAME_PLACE_M));
+      if (g) g.visits.push(visit);
+      else groups.push({ visits: [visit] });
+    }
+  }
+  // 名前・位置・リンクは一番新しい訪問のものを使う。新しく訪れた場所ほど前に来る
+  return groups
+    .map(g => {
+      const visits = g.visits.reverse();
+      const last = visits[0].p;
+      return {
+        name: last.name,
+        lat: last.at.lat,
+        lng: last.at.lng,
+        href: visits.find(v => v.p.href)?.p.href || '',
+        visits: visits.map(({ e, s, p }) => {
+          const imgs = s.blocks.filter(b => b.type === 'img');
+          return {
+            id: p.vid,
+            d: e.iso,
+            w: dow(e.iso),
+            m: s.time,
+            text: segPlain(s),
+            ...(imgs.length ? { photo: assetUrl(imgs[0].src, e.iso), photos: imgs.length } : {}),
+          };
+        }),
+      };
+    })
+    .sort((a, b) => (b.visits[0].d + b.visits[0].m).localeCompare(a.visits[0].d + a.visits[0].m))
+    .map((g, i) => ({ id: `p${i + 1}`, ...g }));
+}
+
+// 地図のカードと一覧に出す本文。文字だけを拾い、リンクは表示文字にする。長いものは切る（表示側でも三行で切る）
+function segPlain(seg) {
+  const out = [];
+  for (const b of seg.blocks) {
+    if (b.type === 'p' || b.type === 'quote') out.push(b.text);
+    else if (b.type === 'list') out.push(...b.items);
+    else if (b.type === 'add') out.push(...b.paras);
+  }
+  const text = out.join(' ').replace(INLINE_LINK, '$1').replace(/\s+/g, ' ').trim();
+  return text.length > 160 ? text.slice(0, 160) + '…' : text;
+}
+
 /* ---------------- レンダリング ---------------- */
 
 function renderBlock(b, iso) {
@@ -552,16 +734,37 @@ function renderFigure(im, iso) {
 
 // id は日付の下の時刻の並び（.times）から飛ぶ先。ファイル名と同じ HH-MM。
 // 月ページは一枚に複数の日が載り、同じ時刻が別の日と衝突するので id を置かない。
-// 見出し行は時刻と罫線、その右端に場所（@map）。場所は地図を埋め込まず名前だけの札にして、
-// リンクがあれば地図へ飛ぶ。
+// 見出し行は時刻と罫線、その右端に場所（@map）。場所は名前だけの札にする。
+// 地図に載っている場所は、地図ページのその場所へ飛ぶ（外の地図へのリンクは地図ページのカードに置く）。
+// 載っていない場所（座標が無い・地図なし・隠す範囲の中）は、書かれたリンクへそのまま飛ぶ。
+const PIN_SVG = `<svg class="place-pin" viewBox="0 0 16 16" aria-hidden="true">` +
+  `<path d="M8 1.5a4.5 4.5 0 0 1 4.5 4.5c0 3.3-4.5 8.5-4.5 8.5S3.5 9.3 3.5 6A4.5 4.5 0 0 1 8 1.5Z"/>` +
+  `<circle cx="8" cy="6" r="1.6"/></svg>`;
 function renderPlace(place) {
-  const pin = `<svg class="place-pin" viewBox="0 0 16 16" aria-hidden="true">` +
-    `<path d="M8 1.5a4.5 4.5 0 0 1 4.5 4.5c0 3.3-4.5 8.5-4.5 8.5S3.5 9.3 3.5 6A4.5 4.5 0 0 1 8 1.5Z"/>` +
-    `<circle cx="8" cy="6" r="1.6"/></svg>`;
-  const body = `${pin}<span class="place-name">${esc(place.name)}</span>`;
+  const body = `${PIN_SVG}<span class="place-name">${esc(place.name)}</span>`;
+  if (place.at) return `<a class="place" href="/map/#${place.vid}" title="地図で見る">${body}</a>`;
   return place.href
     ? `<a class="place" href="${esc(place.href)}" target="_blank" rel="noopener">${body}</a>`
     : `<span class="place">${body}</span>`;
+}
+
+// その日の小さな地図。地図に載る場所が二か所以上ある日だけ、本文の終わりに出す。
+// 時刻の順に番号を振り、assets/map.js が点線でつなぐ。地図そのものはスクリプトが動いたときだけ出し
+// （hidden を外す）、番号と時刻と場所の並びはスクリプトが無くても読める。
+function renderDayMap(entry) {
+  const stops = entry.segs.filter(s => s.place?.at);
+  const spots = new Set(stops.map(s => `${s.place.at.lat},${s.place.at.lng}`));
+  if (spots.size < 2) return '';
+  const points = stops.map(s => [s.place.at.lng, s.place.at.lat]);
+  const legend = stops.map((s, i) =>
+    `<li><a href="#${timeId(s.time)}"><span class="daymap-n">${i + 1}</span>` +
+    `<span class="daymap-t">${s.time}</span>${esc(s.place.name)}</a></li>`).join('');
+  return `<section class="daymap" aria-label="この日の場所">` +
+    `<div class="daymap-head">この日の場所</div>` +
+    `<div class="daymap-map" data-points="${esc(JSON.stringify(points))}" hidden></div>` +
+    `<div class="daymap-foot"><ol class="daymap-legend">${legend}</ol>` +
+    `<a class="daymap-more" href="/map/#${stops[0].place.vid}">地図で見る →</a></div>` +
+    `</section>`;
 }
 
 function renderSeg(seg, iso, { anchor }) {
@@ -592,7 +795,7 @@ function renderArticle(entry, { linkDate }) {
   }</nav>`;
   return `<article data-day="${entry.iso}"><div class="meta">${meta}${times}</div><div class="body">${
     entry.segs.map(s => renderSeg(s, entry.iso, { anchor })).join('')
-  }</div></article>`;
+  }${anchor ? renderDayMap(entry) : ''}</div></article>`;
 }
 
 // 縦の並びが暦順（月ページなら 1 日が上、31 日が下）なので、ページャも同じ向きに揃える。
@@ -648,10 +851,14 @@ const X_SCRIPT = `<script>
 // 検索は /search.json を読んでブラウザ側で絞り込む（assets/search.js）。
 // どちらのボタンも hidden にしてあり、スクリプトが動いたときだけ出る（JS が無いと開けないため）。
 // あいだの中黒も hidden で、二語とも出たときだけ引く。
-const FOOT = `<footer class="foot"><span class="foot-nav">` +
+// 地図に載る場所があれば、三つ目に「地図」を足す。こちらはただのリンクなので JS が無くても出る。
+// その前の中黒は、前の二語のどちらかが出ているときだけ CSS で出す（style.css の .foot-sep--map）。
+const foot = ({ hereMap = false } = {}) => `<footer class="foot"><span class="foot-nav">` +
   `<button class="foot-item is-date jump-open" type="button" hidden>日付</button>` +
   `<span class="foot-sep" hidden>·</span>` +
   `<button class="foot-item is-search search-open" type="button" hidden>検索</button>` +
+  (hasMap ? `<span class="foot-sep foot-sep--map">·</span>` +
+    `<a class="foot-item is-map" href="/map/"${hereMap ? ' aria-current="page"' : ''}>地図</a>` : '') +
   `</span></footer>`;
 
 const JUMP_DIALOG = `<dialog class="jump" aria-label="日付で移る">` +
@@ -665,7 +872,10 @@ const SEARCH_DIALOG = `<dialog class="search" aria-label="本文を検索">` +
   ` autocomplete="off" autocapitalize="off" spellcheck="false">` +
   `<div class="search-panel" hidden></div></dialog>`;
 
-function pageShell({ title, description, canonical, og, body }) {
+function pageShell({ title, description, canonical, og, body, hereMap = false }) {
+  // 地図は assets/map.js が描く。地図ページと、小さな地図のある日ページでだけ読む
+  // （地図のライブラリはそこから、要るときにだけ取りに行く）。
+  const withMap = hereMap || body.includes('class="daymap-map"');
   const head = [
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -696,6 +906,7 @@ function pageShell({ title, description, canonical, og, body }) {
     // vt.js は defer にしない。pagereveal は最初の描画のときに飛んでくるので、
     // 解析の終わりまで待つ defer だと登録が間に合わず、行き先の記事に名前が付かない。
     `<script src="/assets/vt.js"></script>`,
+    withMap ? `<script src="/assets/map.js" defer></script>` : '',
   ].filter(Boolean).join('\n');
   return `<!DOCTYPE html>
 <html lang="ja">
@@ -705,7 +916,7 @@ ${head}
 <body>
 <div class="wrap">
 ${body}
-${FOOT}
+${foot({ hereMap })}
 </div>
 ${SEARCH_DIALOG}
 ${JUMP_DIALOG}
@@ -791,6 +1002,52 @@ function notFoundPageHtml() {
   });
 }
 
+// 地図ページ。日ページと同じ二段組で、左に場所の数と月の絞り込み、右に地図と訪れた回の一覧。
+// 一覧は訪れた回ごとに一行で、新しい順（検索と同じく、探すための索引なので）。
+// 地図と絞り込みは assets/map.js が動いたときだけ出す。一覧はスクリプトが無くても日ページへのリンクとして使える。
+// 地図に描くデータはページに埋めておく（別の JSON を取りに行く往復を省く）。
+function mapPageHtml(places, monthKeys) {
+  const canonical = config.baseUrl + '/map/';
+  const visits = places
+    .flatMap(p => p.visits.map(v => ({ p, v })))
+    .sort((a, b) => (b.v.d + b.v.m).localeCompare(a.v.d + a.v.m));
+  const months = [...new Set(visits.map(x => x.v.d.slice(0, 7)))];
+  const filters = `<nav class="times map-filters" aria-label="月で絞り込む" hidden>` +
+    `<button class="map-filter is-on" type="button" data-month="" aria-pressed="true">すべて</button>` +
+    months.map(m => `<button class="map-filter" type="button" data-month="${m}" aria-pressed="false">${disp(m)}</button>`).join('') +
+    `</nav>`;
+  const row = ({ p, v }) =>
+    `<a class="map-row" href="${dayPath(v.d)}#${timeId(v.m)}" data-place="${p.id}" data-visit="${v.id}">` +
+    `<span class="map-row-when"><span>${disp(v.d.slice(5))}</span><span class="map-row-dow">${v.w}</span><span>${v.m}</span></span>` +
+    `<span class="map-row-name">${esc(p.name)}</span>` +
+    `<span class="map-row-text">${esc(v.text)}</span>` +
+    (v.photo ? `<span class="map-row-thumb"><img src="${esc(v.photo)}" alt="" loading="lazy" decoding="async"></span>` : '') +
+    `</a>`;
+  const list = months.map(m =>
+    `<section class="map-month" data-month="${m}"><h2 class="map-month-head">${disp(m)}</h2>` +
+    visits.filter(x => x.v.d.startsWith(m)).map(row).join('') + `</section>`).join('');
+  const data = JSON.stringify(places).replace(/</g, '\\u003c');
+  const body =
+    `<a class="back" href="${monthPath(monthKeys.at(-1))}">← 一覧へ</a>\n` +
+    `<main><article class="map-article"><div class="meta"><span class="datelink">` +
+    `<span class="date map-count">${places.length}</span><span class="dow">か所</span></span>${filters}</div>` +
+    `<div class="body"><div class="map" role="region" aria-label="訪れた場所の地図" hidden></div>` +
+    `<div class="map-list">${list}</div></div></article></main>\n` +
+    `<script type="application/json" id="places">${data}</script>`;
+  return pageShell({
+    title: `地図 | ${config.title}`,
+    description: `${config.title}に書いた場所（${places.length} か所）`,
+    canonical,
+    og: [
+      `<meta property="og:type" content="website">`,
+      `<meta property="og:title" content="地図">`,
+      `<meta property="og:url" content="${esc(canonical)}">`,
+    ],
+    body,
+    hereMap: true,
+  });
+}
+
 // ブラウザ側で絞り込むための全文インデックス。日付・時刻と本文だけの小さな JSON。
 // 一件が一つの時刻ブロック。日をまとめて持つと、朝と夜に散った語でも一日として当たってしまう。
 // 新しい時刻から並べる（search.js は当たったうちの先頭から上限までしか出さない）。
@@ -841,8 +1098,12 @@ async function build() {
   await resolveLinkCards(entries);
   await resolveXPosts(entries);
   await resolveRemoteImages(entries);
+  await resolvePlaces(entries);
   const monthKeys = [...new Set(entries.map(e => e.iso.slice(0, 7)))];
   homeDay = entries.at(-1).iso;
+  // 日ページの札と小さな地図が使う座標もここで決まるので、ページを書く前に集める
+  const places = collectPlaces(entries);
+  hasMap = places.length > 0;
 
   fs.rmSync(OUT, { recursive: true, force: true });
 
@@ -856,6 +1117,7 @@ async function build() {
     write(dayPath(entry.iso).slice(1) + 'index.html', dayPageHtml(entries, entry));
   }
 
+  if (hasMap) write('map/index.html', mapPageHtml(places, monthKeys));
   write('404.html', notFoundPageHtml());
   write('feed.xml', feedXml(entries));
   write('search.json', searchIndex(entries));
