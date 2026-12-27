@@ -397,7 +397,7 @@ a.datelink:hover {
   text-decoration-thickness: from-font;
 }
 
-/* 時刻ブロックの見出し行。時刻・罫線・場所（@map）の順に並ぶ */
+/* 時刻ブロックの見出し行。時刻・罫線・場所の順に並ぶ */
 .seghead {
   display: flex;
   align-items: center;

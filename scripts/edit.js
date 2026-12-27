@@ -370,24 +370,12 @@
     saveDraft()
   }
 
-  // 本文欄の下に並ぶ道具。@ の記法は覚えにくいので、押せば雛形が入るようにしてある（記法は README の記法一覧）。
-  // 埋める所（URL や場所の名前）は仮の文字で入れて選んでおくので、そのまま貼り付ければよい。
-  // 本文欄で URL などを選んでから押せば、仮の文字の代わりにそれが入る（貼ってから形にする使い方）。
-  // 読み上げと title に記法そのものも書いておき、覚える手がかりにする。
+  // 本文欄の下に並ぶ道具。写真と追記の二つだけ。
+  // リンクカードや埋め込みは、URL を一行で貼るだけで build.mjs が形を決めるので、道具は要らない。
   const ICON = (d) => `<svg viewBox="0 0 16 16" aria-hidden="true">${d}</svg>`
   const TOOLS = [
     { key: 'photo', label: '写真を添付',
       icon: ICON('<rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><circle cx="5.6" cy="6.3" r="1.2"/><path d="M2.4 12.2 6.4 8.4l2.5 2.3 2-1.8 2.8 2.7"/>') },
-    { key: 'link', label: 'リンクカード（@link URL）', tpl: '@link URL', pick: 'URL',
-      icon: ICON('<path d="M6.6 9.4 9.4 6.6"/><path d="M7.3 4.7l1.3-1.3a2.7 2.7 0 0 1 3.8 3.8L11.1 8.5"/><path d="M8.7 11.3l-1.3 1.3a2.7 2.7 0 0 1-3.8-3.8l1.3-1.3"/>') },
-    { key: 'youtube', label: 'YouTube（@youtube URL）', tpl: '@youtube URL', pick: 'URL',
-      icon: ICON('<rect x="1.8" y="3.4" width="12.4" height="9.2" rx="2.4"/><path d="M6.7 5.9v4.2L10.3 8Z"/>') },
-    { key: 'x', label: 'X のポスト（@x URL）', tpl: '@x URL', pick: 'URL',
-      icon: ICON('<path d="M3.6 3 12.4 13"/><path d="M12.4 3 3.6 13" stroke-width=".9"/>') },
-    { key: 'music', label: 'Apple Music（@music URL）', tpl: '@music URL', pick: 'URL',
-      icon: ICON('<path d="M6 12.3V3.7l6-1.3v8.5"/><circle cx="4.2" cy="12.3" r="1.8"/><circle cx="10.2" cy="10.9" r="1.8"/>') },
-    { key: 'map', label: '場所（@map 場所 | 地図のリンク | 緯度, 経度）', tpl: '@map 場所', pick: '場所',
-      icon: ICON('<path d="M8 1.5a4.5 4.5 0 0 1 4.5 4.5c0 3.3-4.5 8.5-4.5 8.5S3.5 9.3 3.5 6A4.5 4.5 0 0 1 8 1.5Z"/><circle cx="8" cy="6" r="1.6"/>') },
     { key: 'add', label: '追記（@追記 日付）',
       icon: ICON('<path d="M2.5 4h8.5"/><path d="M2.5 7.5h8.5"/><path d="M2.5 11h5"/><path d="M12 8.5v5"/><path d="M9.5 11h5"/>') },
   ]
@@ -400,13 +388,6 @@
   const selection = () => {
     const sel = el.text.value.slice(el.text.selectionStart, el.text.selectionEnd).trim()
     return sel && !/\n/.test(sel) ? sel : ''
-  }
-
-  function insertDirective(tool) {
-    const sel = selection()
-    if (sel) return insertBlock(tool.tpl.replace(tool.pick, sel), { consume: true })
-    const at = tool.tpl.indexOf(tool.pick)
-    insertBlock(tool.tpl, { from: at, to: at + tool.pick.length })
   }
 
   // 追記。書いている日が今日でなければ今日の日付を付け（後から足したと分かる）、本文は次の行から。
@@ -425,8 +406,36 @@
     if (!b || busy) return
     const tool = TOOLS.find((t) => t.key === b.dataset.tool)
     if (tool.key === 'photo') el.file.click()
-    else if (tool.key === 'add') insertAddendum()
-    else insertDirective(tool)
+    else insertAddendum()
+  })
+
+  /* ---------------- URL の貼り付け ---------------- */
+
+  // URL を一行で置けば、build.mjs がその先に応じてカードか埋め込みにする（判定は build.mjs の urlBlock と同じ）。
+  // ここでは文字を書き換えず、何になるかを一言知らせるだけ。文の途中に貼ったときは普通の貼り付け。
+  const kindOf = (url) => {
+    if (/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?|shorts\/|live\/|embed\/|v\/))/.test(url)) return 'YouTube の埋め込みになる'
+    if (/(?:twitter|x)\.com\/[^/]+\/status(?:es)?\/\d+/.test(url)) return 'X のポストの埋め込みになる'
+    if (/^https:\/\/(?:embed\.)?music\.apple\.com\//.test(url)) return 'Apple Music の埋め込みになる'
+    if (/^https?:\/\/(?:maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(?:www\.)?google\.[a-z.]+\/maps(?:[/?#]|$)|maps\.google\.[a-z.]+\/|maps\.apple\.com\/)/.test(url)) {
+      return 'この時刻の場所になる（名前を変えるなら「名前 | リンク」）'
+    }
+    if (/\.(?:jpe?g|png)(?:[?#]|$)/i.test(url)) return '写真になる'
+    return 'リンクカードになる'
+  }
+  // 選択範囲を含む行に、他の文字が無いか
+  const onBlankLine = () => {
+    const t = el.text
+    const head = t.value.slice(0, t.selectionStart).split('\n').pop()
+    const tail = t.value.slice(t.selectionEnd).split('\n')[0]
+    return !head.trim() && !tail.trim()
+  }
+  el.text.addEventListener('paste', (e) => {
+    const s = e.clipboardData.getData('text/plain').trim()
+    if (!/^https?:\/\/\S+$/.test(s) || !onBlankLine()) return
+    e.preventDefault()
+    insertBlock(s, { consume: true })
+    note(kindOf(s))
   })
 
   /* ---------------- 写真 ---------------- */

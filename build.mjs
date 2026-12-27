@@ -111,7 +111,7 @@ function parseSegment(file, time) {
     const parsed = parseBlock(block);
     if (parsed?.type === 'map') {
       // 場所は本文の流れには置かず、時刻ブロックの属性にする。一つの時刻に一つだけ
-      if (seg.place) throw new Error(`@map は一つの時刻に一つだけ（${file} に二つ以上ある）`);
+      if (seg.place) throw new Error(`場所は一つの時刻に一つだけ（${file} に二つ以上ある）`);
       seg.place = { name: parsed.name, href: parsed.href, pos: parsed.pos, hidden: parsed.hidden };
     } else if (parsed) {
       seg.blocks.push(...(Array.isArray(parsed) ? parsed : [parsed]));
@@ -138,47 +138,18 @@ function parseBlock(lines) {
       return { type: 'img', cap: m[1], src: m[2] };
     });
   }
-  if (first.startsWith('@link ')) {
-    // URL だけ書けば OGP から自動取得。手書きのフィールドは取得値より優先。
-    const [href, title, desc, site, thumb] = first.slice(6).split('|').map(s => s.trim());
-    return { type: 'link', href, manual: { title, desc, site, thumb } };
+  // URL を一行だけ置けば、その先に応じてカードか埋め込みになる。記法を選ばなくてよい。
+  // 何になるかは URL の形で決まる（urlBlock）。「| …」でキャプションなどを補える。
+  if (lines.length === 1 && /^https?:\/\//.test(first)) {
+    const [url, ...rest] = first.split('|').map(s => s.trim());
+    return urlBlock(url, rest, first);
   }
-  if (first.startsWith('@youtube ')) {
-    // 共有リンクをそのまま書ける。ID だけでもよい
-    const [raw, cap] = first.slice(9).split('|').map(s => s.trim());
-    const id = youtubeId(raw);
-    if (!id) throw new Error(`@youtube には動画の URL か ID を書く（"${first}" が読めない）`);
-    return { type: 'yt', id, cap: cap || '' };
-  }
-  if (first.startsWith('@music ')) {
-    const parts = first.slice(7).split('|').map(s => s.trim());
-    // 共有リンク（music.apple.com）をそのまま書けるよう、埋め込み用ホストに変換する
-    const url = parts[0].replace(/^https:\/\/music\.apple\.com\//, 'https://embed.music.apple.com/');
-    // 曲（?i= 付き）は小さいプレイヤー、アルバム・プレイリストは背の高いプレイヤー
-    const isTrack = /[?&]i=\d/.test(url);
-    return { type: 'am', url, cap: parts[1] || '', tall: parts.includes('tall') || !isTrack };
-  }
-  if (first.startsWith('@map ')) {
-    // 場所の名前と、続けて「リンク」「座標」「地図なし」を好きな順に。どれも省いてよい。
-    // 位置ではなく形で見分ける（URL ならリンク、「数, 数」なら座標）。リンクなしで座標だけも書ける。
-    const [name, ...rest] = first.slice(5).split('|').map(s => s.trim());
-    if (!name) throw new Error(`@map には場所の名前を書く（"${first}" が読めない）`);
-    const place = { type: 'map', name, href: '', pos: null, hidden: false };
-    for (const f of rest.filter(Boolean)) {
-      if (/^https?:\/\//.test(f)) place.href = f;
-      else if (f === '地図なし') place.hidden = true;
-      else if (parseLatLng(f)) place.pos = parseLatLng(f);
-      else throw new Error(`@map の「${f}」が読めない（リンク・「緯度, 経度」・「地図なし」のどれかを書く）`);
-    }
-    return place;
-  }
-  if (/^@(?:x|twitter)\s/i.test(first)) {
-    const parts = first.replace(/^@(?:x|twitter)\s+/i, '').split('|').map(s => s.trim());
-    const id = tweetId(parts[0]);
-    if (!id) throw new Error(`@x にはポストの URL か ID を書く（"${first}" が読めない）`);
-    // 手書きの URL はハンドル入り。取得に失敗したときのリンク先として残す
-    const href = /^https?:\/\//.test(parts[0]) ? parts[0] : `https://x.com/i/status/${id}`;
-    return { type: 'x', id, href, cap: parts[1] || '' };
+  // 「名前 | 地図のリンク」なら場所。公式の名前ではなく自分の言葉で呼びたいとき、
+  // リンクのない場所を「名前 | 緯度, 経度」「名前 | 地図なし」と書くときの形。
+  // 段落と見分けるため、名前の後ろは全部が地図のリンク・座標・「地図なし」のどれかであること。
+  if (lines.length === 1 && first.includes('|')) {
+    const [name, ...rest] = first.split('|').map(s => s.trim());
+    if (name && rest.length && rest.every(isPlaceField)) return placeBlock(name, rest, first);
   }
   if (/^@追記(?:\s|$)/.test(first)) {
     // 日付は省略できる。日付に見えなければ、その行の残りがそのまま一段落目になる
@@ -215,6 +186,69 @@ const monthLabel = key => {
   const [y, m] = key.split('-');
   return `${y}年${Number(m)}月`;
 };
+/* ---------------- URL の形で決まるブロック ---------------- */
+
+// 一行だけの URL が何になるか。上から順に見て、どれでもなければリンクカード。
+//   YouTube の動画           → 埋め込み（| キャプション）
+//   X のポスト               → 埋め込み＋静的カード（| キャプション）。ポスト以外の x.com はリンクカード
+//   Apple Music              → 埋め込み（| キャプション | tall）
+//   地図のリンク             → この時刻の場所（| 緯度, 経度 | 地図なし）。名前と座標はリンクから取る
+//   .jpg / .png              → 写真（| キャプション）
+//   それ以外                 → リンクカード（| タイトル | 説明 | サイト名 | サムネイル。手書きは OGP より優先）
+function urlBlock(url, rest, line) {
+  const yt = youtubeId(url);
+  if (yt) return { type: 'yt', id: yt, cap: rest[0] || '' };
+  const tw = tweetId(url);
+  if (tw) return { type: 'x', id: tw, href: url, cap: rest[0] || '' };
+  if (/^https:\/\/(?:embed\.)?music\.apple\.com\//.test(url)) {
+    // 共有リンク（music.apple.com）をそのまま書けるよう、埋め込み用ホストに変換する
+    const src = url.replace(/^https:\/\/music\.apple\.com\//, 'https://embed.music.apple.com/');
+    // 曲（?i= 付き）は小さいプレイヤー、アルバム・プレイリストは背の高いプレイヤー
+    const isTrack = /[?&]i=\d/.test(url);
+    return { type: 'am', url: src, cap: rest.find(f => f && f !== 'tall') || '', tall: rest.includes('tall') || !isTrack };
+  }
+  if (isMapUrl(url)) return placeBlock('', [url, ...rest], line);
+  if (/\.(?:jpe?g|png)(?:[?#]|$)/i.test(url)) return { type: 'img', cap: rest[0] || '', src: url };
+  const [title, desc, site, thumb] = rest;
+  return { type: 'link', href: url, manual: { title, desc, site, thumb } };
+}
+
+// 場所。名前は空でもよく（リンクから取る）、残りは「リンク」「座標」「地図なし」を好きな順に。
+// 位置ではなく形で見分ける（URL ならリンク、「数, 数」なら座標）。リンクなしで座標だけも書ける。
+function placeBlock(name, rest, line) {
+  const place = { type: 'map', name, href: '', pos: null, hidden: false };
+  for (const f of rest.filter(Boolean)) {
+    if (/^https?:\/\//.test(f)) place.href = f;
+    else if (f === '地図なし') place.hidden = true;
+    else if (parseLatLng(f)) place.pos = parseLatLng(f);
+    else throw new Error(`場所の「${f}」が読めない（リンク・「緯度, 経度」・「地図なし」のどれかを書く）: "${line}"`);
+  }
+  if (!place.name && !place.href) throw new Error(`場所には名前かリンクを書く（"${line}" が読めない）`);
+  return place;
+}
+const isPlaceField = f => isMapUrl(f) || f === '地図なし' || !!parseLatLng(f);
+
+// 地図のリンク。Google マップ（共有リンクの maps.app.goo.gl・goo.gl/maps、google.*/maps、maps.google.*）と Apple マップ
+const isMapUrl = s =>
+  /^https?:\/\/(?:maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(?:www\.)?google\.[a-z.]+\/maps(?:[/?#]|$)|maps\.google\.[a-z.]+\/|maps\.apple\.com\/)/.test(s);
+
+// 地図の URL に入っている場所の名前。Google マップは /maps/place/名前/（+ は空白）、Apple マップは ?q= か ?name=。
+// 同意画面（consent.google.com?continue=…）に包まれていてもデコードすれば拾える。
+function nameFromMapUrl(url) {
+  const decode = s => { try { return decodeURIComponent(s.replace(/\+/g, ' ')).trim(); } catch { return ''; } };
+  const place = s => s.match(/\/maps\/place\/([^/?#]+)/)?.[1];
+  const raw = place(url);
+  if (raw) return decode(raw);
+  const inner = decode(url);
+  const again = place(inner);
+  if (again) return again.replace(/\+/g, ' ').trim();
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'maps.apple.com') return (u.searchParams.get('name') || u.searchParams.get('q') || '').trim();
+  } catch { /* URL として壊れていれば名前は無い */ }
+  return '';
+}
+
 // x.com / twitter.com のポスト URL、または ID そのものから ID を取る
 const tweetId = s => /^\d+$/.test(s)
   ? s
@@ -498,28 +532,37 @@ async function expandTco(url) {
   return current;
 }
 
-/* ---------------- 場所（@map）の座標 ---------------- */
+/* ---------------- 場所の名前と座標 ---------------- */
 
 const PLACE_CACHE_FILE = path.join(ROOT, '.cache', 'place.json');
 
-// 座標を手で書いていない場所は、地図のリンクから座標を取る。
-// 長い URL なら URL そのものに座標が入っている。共有リンク（maps.app.goo.gl など）はリダイレクトを辿る。
+// 名前や座標を手で書いていない場所は、地図のリンクから取る。
+// 長い URL なら URL そのものに名前と座標が入っている。共有リンク（maps.app.goo.gl など）はリダイレクトを辿る。
 // Maps Platform の API は使わない（キーも課金も要らない）。リンクごとの結果をキャッシュし、
-// 取れなかったものは警告だけ出して地図に載せない（日ページの札はそのまま出る）。
+// 取れなかったものは警告だけ出す（座標が無ければ地図に載せない。名前が無ければ札はリンクの文字になる）。
 async function resolvePlaces(entries) {
   const places = entries.flatMap(e => e.segs).map(s => s.place)
-    .filter(p => p && !p.hidden && !p.pos && p.href);
+    .filter(p => p && p.href && (!p.name || (!p.pos && !p.hidden)));
   if (!places.length) return;
   const cache = fs.existsSync(PLACE_CACHE_FILE) ? JSON.parse(fs.readFileSync(PLACE_CACHE_FILE, 'utf8')) : {};
 
-  const need = [...new Set(places.filter(p => !coordsFromUrl(p.href) && !(p.href in cache)).map(p => p.href))];
+  // URL そのもの → キャッシュ、の順に見て分かっているもの
+  const known = href => {
+    const c = coordsFromUrl(href) || (cache[href]?.lat != null ? cache[href] : null);
+    return { pos: c ? { lat: c.lat, lng: c.lng } : null, name: nameFromMapUrl(href) || cache[href]?.name || '' };
+  };
+  const lacking = p => {
+    const k = known(p.href);
+    return (!p.name && !k.name) || (!p.pos && !p.hidden && !k.pos);
+  };
+  const need = [...new Set(places.filter(lacking).map(p => p.href))];
   let fetched = 0;
   await Promise.all(need.map(async url => {
     try {
-      cache[url] = { ...await followForCoords(url), fetchedAt: new Date().toISOString().slice(0, 10) };
+      cache[url] = { ...cache[url], ...await retry(() => followPlace(url)), fetchedAt: new Date().toISOString().slice(0, 10) };
       fetched++;
     } catch (e) {
-      console.warn(`map: 座標を取れない ${url}（${e.message}）。「| 緯度, 経度」を書き足せば地図に載る`);
+      console.warn(`map: リンクの先を調べられない ${url}（${e.message}）`);
     }
   }));
   if (fetched) {
@@ -528,8 +571,28 @@ async function resolvePlaces(entries) {
   }
 
   for (const p of places) {
-    const c = coordsFromUrl(p.href) || cache[p.href];
-    if (c) p.pos = { lat: c.lat, lng: c.lng };
+    const k = known(p.href);
+    if (!p.pos && k.pos) p.pos = k.pos;
+    if (!p.pos && !p.hidden) console.warn(`map: 座標が分からない ${p.href}。「| 緯度, 経度」を書き足せば地図に載る`);
+    if (!p.name) {
+      if (k.name) p.name = k.name;
+      else {
+        console.warn(`map: 名前が分からない ${p.href}。「名前 | リンク」と書けば名前を付けられる`);
+        p.name = p.href.replace(/^https?:\/\//, '');
+      }
+    }
+  }
+}
+
+// 共有リンクの先はときどき通らない（混み合い・一時的なエラー）ので、少し待って何度か試す
+async function retry(fn, times = 3) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= times) throw e;
+      await new Promise(r => setTimeout(r, 700 * i));
+    }
   }
 }
 
@@ -558,7 +621,16 @@ function coordsFromUrl(url) {
   return null;
 }
 
-async function followForCoords(url) {
+// リダイレクトを辿りながら、途中の URL から名前と座標を拾う。両方そろえば止まる。
+// 行き着いた先まで来てもどちらかが足りなければ、本文からも探す。どちらも見つからなければ失敗。
+async function followPlace(url) {
+  const found = {};
+  const take = u => {
+    const c = coordsFromUrl(u);
+    if (c && found.lat == null) Object.assign(found, c);
+    if (!found.name) found.name = nameFromMapUrl(u);
+  };
+  const done = () => found.lat != null && found.name;
   let current = url;
   for (let i = 0; i < 6; i++) {
     const res = await fetch(current, {
@@ -569,16 +641,21 @@ async function followForCoords(url) {
     const next = res.headers.get('location');
     if (!next) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      // 行き着いた先の本文にしか座標が無いことがある（地図の初期表示の中心として埋まっている）
-      const c = coordsFromHtml((await res.text()).slice(0, 2_000_000));
-      if (c) return c;
-      throw new Error('行き先に座標が見当たらない');
+      // 行き着いた先の本文にしか無いことがある（座標は地図の初期表示の中心として、名前は title に）
+      const html = (await res.text()).slice(0, 2_000_000);
+      const c = coordsFromHtml(html);
+      if (c && found.lat == null) Object.assign(found, c);
+      if (!found.name) found.name = nameFromHtml(html);
+      break;
     }
     current = new URL(next, current).href;
-    const c = coordsFromUrl(current);
-    if (c) return c;
+    take(current);
+    if (done()) break;
+    if (i === 5) throw new Error('リダイレクトが多すぎる');
   }
-  throw new Error('リダイレクトが多すぎる');
+  if (found.lat == null && !found.name) throw new Error('行き先に名前も座標も見当たらない');
+  if (!found.name) delete found.name;
+  return found;
 }
 
 function coordsFromHtml(html) {
@@ -588,6 +665,14 @@ function coordsFromHtml(html) {
   // 共有用の静止画（og:image）の center= にも入っている
   const s = html.match(/center=(-?\d{1,3}\.\d+)(?:%2C|,)(-?\d{1,3}\.\d+)/i);
   return s ? latLng(s[1], s[2]) : null;
+}
+
+// 地図ページの title（「店名 - Google マップ」）か og:title から名前を取る
+function nameFromHtml(html) {
+  const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1]
+    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i)?.[1];
+  const title = og || html.match(/<title>([^<]+)<\/title>/i)?.[1] || '';
+  return decodeEntities(title).replace(/\s*[-–·]\s*Google\s*(?:マップ|Maps)\s*$/i, '').trim();
 }
 
 // 地図に載せる場所をまとめる。一つの訪問が一つの時刻ブロック。
@@ -734,7 +819,7 @@ function renderFigure(im, iso) {
 
 // id は日付の下の時刻の並び（.times）から飛ぶ先。ファイル名と同じ HH-MM。
 // 月ページは一枚に複数の日が載り、同じ時刻が別の日と衝突するので id を置かない。
-// 見出し行は時刻と罫線、その右端に場所（@map）。場所は名前だけの札にする。
+// 見出し行は時刻と罫線、その右端に場所。場所は名前だけの札にする。
 // 地図に載っている場所は、地図ページのその場所へ飛ぶ（外の地図へのリンクは地図ページのカードに置く）。
 // 載っていない場所（座標が無い・地図なし・隠す範囲の中）は、書かれたリンクへそのまま飛ぶ。
 const PIN_SVG = `<svg class="place-pin" viewBox="0 0 16 16" aria-hidden="true">` +
