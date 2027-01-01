@@ -901,60 +901,83 @@ figcaption {
 .mapcard-visits + .mapcard-body { padding-top: 0; }
 .mapcard-visits + .mapcard-body .mapcard-foot { margin-top: 0; }
 
-/* 地図の下の一覧。訪れた回ごとに一行。検索の当たりと同じ文字の段で、写真のある回だけ右端に小さく出す */
-.map-list { margin-top: 36px; }
+/* 地図の下の一覧。月ごとに写真を敷き詰める。写真が主で、文字は下に小さく添える。
+   --shot-h は段の高さの下限。段ごとに、幅いっぱいになるまで縦横比のまま広げる */
+.map-list { margin-top: 36px; --shot-h: 220px; }
 .map-month-head {
   margin: 0;
-  padding: 18px 12px 8px;
+  padding: 18px 0 14px;
+  border-top: 1px solid var(--hair);
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 400;
   letter-spacing: .2em;
   color: var(--faint);
 }
-.map-row {
-  display: grid;
-  grid-template-columns: 128px minmax(0, 190px) minmax(0, 1fr) 44px;
-  gap: 18px;
-  align-items: center;
-  min-height: 44px;
-  padding: 7px 12px;
-  border-top: 1px solid var(--hair);
-  color: var(--ink);
-  text-decoration: none;
-}
-.map-row:hover, .map-row.is-on { background: #FAFAF8; color: var(--ink); }
-.map-row-when {
+.map-tiles {
   display: flex;
-  gap: 8px;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: .12em;
-  color: var(--faint);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  gap: 16px 8px;
+  margin: 0;
+  padding: 0 0 36px;
+  list-style: none;
 }
-.map-row-dow { letter-spacing: .18em; }
-.map-row-name, .map-row-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* 伸びる割合も縦横比にすると、同じ段の写真の高さが揃う */
+.map-tile {
+  flex: var(--r) 1 calc(var(--shot-h) * var(--r));
+  min-width: 0;
+  max-width: 100%;
 }
-.map-row-name { font-size: 13.5px; }
-.map-row-text { font-size: 13px; color: var(--quote-ink); }
-.map-row-thumb {
-  grid-column: 4;
+/* 月の最後の段は引き伸ばさない。余りをここが引き受ける */
+.map-tiles::after { content: ''; flex: 1000 1 0; }
+.map-shot {
+  display: block;
   position: relative;
-  width: 44px;
-  height: 30px;
+  aspect-ratio: var(--r);
   background: var(--img-bg);
 }
-.map-row-thumb img {
+.map-shot img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* 写真のない回は、正方形の枠に本文の抜粋を置く */
+.map-note {
+  position: absolute;
+  inset: 0;
+  padding: 14px;
+  border: 1px solid var(--hair);
+  background: var(--bg);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--quote-ink);
+}
+.map-shot:focus-visible, .map-row:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+/* 店名は小さく薄くして、写真に譲る */
+.map-row { display: block; padding-top: 5px; color: var(--sub); text-decoration: none; }
+.map-row-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.map-row:hover .map-row-name { text-decoration: underline; text-underline-offset: .25em; }
+.map-row.is-on .map-row-name { color: var(--navy); font-weight: 700; }
+.map-row-when {
+  display: block;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  letter-spacing: .08em;
+  white-space: nowrap;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 日ページの終わりの「この日の場所」。見出しは時刻の見出しと同じ、文字と罫線の一行 */
@@ -1054,19 +1077,9 @@ figcaption {
     bottom: 12px;
     width: auto;
   }
-  .map-list { margin-top: 12px; }
-  .map-month-head { padding: 18px 4px 8px; }
-  /* 一行目に日時と場所、二行目に本文。写真は右に寄せて二行ぶんの高さを使う */
-  .map-row {
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr) 44px;
-    grid-template-rows: auto auto;
-    gap: 2px 10px;
-    padding: 10px 4px 11px;
-  }
-  .map-row-when { grid-column: 1; grid-row: 1; align-self: baseline; }
-  .map-row-name { grid-column: 2; grid-row: 1; font-size: 12.5px; align-self: baseline; }
-  .map-row-text { grid-column: 1 / 3; grid-row: 2; }
-  .map-row-thumb { grid-column: 3; grid-row: 1 / 3; }
+  .map-list { margin-top: 24px; --shot-h: 120px; }
+  .map-tiles { gap: 14px 6px; padding-bottom: 28px; }
+  .map-row-time { display: none; }
   .daymap-map { aspect-ratio: 2 / 1; }
   .daymap-foot { flex-direction: column; gap: 8px; }
   .daymap-more { margin-left: 0; }

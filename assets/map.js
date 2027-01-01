@@ -249,7 +249,7 @@
   }
   for (const f of filters) f.addEventListener('click', () => setMonth(f.dataset.month));
 
-  // 一覧の行を押すと、日ページへは飛ばずに地図でその場所を選ぶ。日へはカードから進む。
+  // 一覧の場所の名前を押すと、日ページへは飛ばずに地図でその場所を選ぶ。日へは写真かカードから進む。
   // ⌘ や Ctrl を押しながらなら、ふつうのリンクとして新しいタブで開く。
   for (const r of rows) {
     r.addEventListener('click', e => {

@@ -719,6 +719,8 @@ function collectPlaces(entries) {
             m: s.time,
             text: segPlain(s),
             ...(imgs.length ? { photo: assetUrl(imgs[0].src, e.iso), photos: imgs.length } : {}),
+            // 一覧で升の幅を決めるための、一枚目の寸法。ページに埋める JSON には入れない（mapPageHtml で落とす）
+            size: imgs.length ? figureSize(imgs[0], e.iso) : null,
           };
         }),
       };
@@ -808,9 +810,12 @@ function renderBlock(b, iso) {
   }
 }
 
+// 写真の寸法。外部 URL は resolveRemoteImages で測ったものを使う。ローカルはファイルから読む
+const figureSize = (im, iso) =>
+  isRemote(im.src) ? im.size : imageSize(path.join(CONTENT, dayDir(iso), im.src));
+
 function renderFigure(im, iso) {
-  // 外部 URL は resolveRemoteImages で測った寸法を使う。ローカルはファイルから読む
-  const size = isRemote(im.src) ? im.size : imageSize(path.join(CONTENT, dayDir(iso), im.src));
+  const size = figureSize(im, iso);
   const dim = size ? ` width="${size.w}" height="${size.h}" style="aspect-ratio:${size.w}/${size.h}"` : '';
   return `<figure class="photos">` +
     `<img src="${esc(assetUrl(im.src, iso))}"${dim} alt="" loading="lazy" decoding="async">` +
@@ -1088,7 +1093,9 @@ function notFoundPageHtml() {
 }
 
 // 地図ページ。日ページと同じ二段組で、左に場所の数と月の絞り込み、右に地図と訪れた回の一覧。
-// 一覧は訪れた回ごとに一行で、新しい順（検索と同じく、探すための索引なので）。
+// 一覧は月ごとに写真を敷き詰めたもので、訪れた回の新しい順。一つの回が一つの升で、出すのは一枚目だけ。
+// 二枚以上ある回は、地図のカードと同じく枚数を添える（全部並べると、一つの回が段をまたいで切れ目が読めなくなる）。
+// 写真は日ページのその時刻へ、下の場所の名前は地図のその場所へつながる。
 // 地図と絞り込みは assets/map.js が動いたときだけ出す。一覧はスクリプトが無くても日ページへのリンクとして使える。
 // 地図に描くデータはページに埋めておく（別の JSON を取りに行く往復を省く）。
 function mapPageHtml(places, monthKeys) {
@@ -1101,17 +1108,21 @@ function mapPageHtml(places, monthKeys) {
     `<button class="map-filter is-on" type="button" data-month="" aria-pressed="true">すべて</button>` +
     months.map(m => `<button class="map-filter" type="button" data-month="${m}" aria-pressed="false">${disp(m)}</button>`).join('') +
     `</nav>`;
-  const row = ({ p, v }) =>
-    `<a class="map-row" href="${dayPath(v.d)}#${timeId(v.m)}" data-place="${p.id}" data-visit="${v.id}">` +
-    `<span class="map-row-when"><span>${disp(v.d.slice(5))}</span><span class="map-row-dow">${v.w}</span><span>${v.m}</span></span>` +
-    `<span class="map-row-name">${esc(p.name)}</span>` +
-    `<span class="map-row-text">${esc(v.text)}</span>` +
-    (v.photo ? `<span class="map-row-thumb"><img src="${esc(v.photo)}" alt="" loading="lazy" decoding="async"></span>` : '') +
-    `</a>`;
+  // 升の幅は写真の縦横比（--r）から決まる。寸法の分からないものは 3:2 とみなす
+  const tile = ({ p, v }) => {
+    const href = `${dayPath(v.d)}#${timeId(v.m)}`;
+    const r = !v.photo ? 1 : v.size ? (v.size.w / v.size.h).toFixed(4) : 1.5;
+    return `<li class="map-tile" style="--r:${r}">` +
+      `<a class="map-shot" href="${href}" aria-label="${esc(`${disp(v.d)} ${v.m} ${p.name}の日記へ${v.photos > 1 ? `（写真${v.photos}枚）` : ''}`)}">` +
+      (v.photo ? `<img src="${esc(v.photo)}" alt="" loading="lazy" decoding="async">` : `<span class="map-note">${esc(v.text)}</span>`) +
+      (v.photos > 1 ? `<span class="mapcard-photos">1 / ${v.photos}</span>` : '') + `</a>` +
+      `<a class="map-row" href="${href}" data-place="${p.id}" title="${esc(p.name)}"><span class="map-row-name">${esc(p.name)}</span>` +
+      `<span class="map-row-when">${disp(v.d.slice(5))} ${v.w}<span class="map-row-time"> ${v.m}</span></span></a></li>`;
+  };
   const list = months.map(m =>
     `<section class="map-month" data-month="${m}"><h2 class="map-month-head">${disp(m)}</h2>` +
-    visits.filter(x => x.v.d.startsWith(m)).map(row).join('') + `</section>`).join('');
-  const data = JSON.stringify(places).replace(/</g, '\\u003c');
+    `<ul class="map-tiles">${visits.filter(x => x.v.d.startsWith(m)).map(tile).join('')}</ul></section>`).join('');
+  const data = JSON.stringify(places, (k, v) => k === 'size' ? undefined : v).replace(/</g, '\\u003c');
   const body =
     `<a class="back" href="${monthPath(monthKeys.at(-1))}">← 一覧へ</a>\n` +
     `<main><article class="map-article"><div class="meta"><span class="datelink">` +
