@@ -39,7 +39,7 @@
   // 書いたあとは自動では公開せず、トーストの「同期」で一拍おく（書き損じがそのまま上がるのを避ける）。
   // 投稿・保存・削除のあとはページを読み直すので、何をしたかを sessionStorage に残してから移り、
   // 読み込み後に拾って出す。同期が通るか × で閉じるまで残るので、押し忘れても次に開いたときに気付ける。
-  // このタブの中だけの話なので localStorage ではなく sessionStorage。_write から同期したぶんは知らない。
+  // このタブの中だけの話なので localStorage ではなく sessionStorage。
   const UNSYNCED = 'hibi:unsynced'
   const session = {
     get: () => { try { return sessionStorage.getItem(UNSYNCED) } catch { return null } },
@@ -72,7 +72,7 @@
     toast.hidden = true
   }
 
-  // POST /_write/deploy は出力を一行ずつ流し、最後の一行だけが結果（--- ok / --- ng）。_write と同じ読み方。
+  // POST /_write/deploy は出力を一行ずつ流し、最後の一行だけが結果（--- ok / --- ng）。
   async function sync() {
     if (syncBtn.disabled) return
     syncBtn.disabled = true
@@ -320,7 +320,7 @@
     }
   }
 
-  // 一度目で身構えて、二度目で消す（_write と同じ）
+  // 一度目で身構えて、二度目で消す
   async function remove() {
     if (busy || !target) return
     if (!armed) {
@@ -354,7 +354,7 @@
 
   /* ---------------- 挿入 ---------------- */
 
-  // 写真も @ の記法も一つで一つのブロックになるので、前後を空行で挟んで入れる（_write と同じ）。
+  // 写真も @ の記法も一つで一つのブロックになるので、前後を空行で挟んで入れる。
   // 入れる位置は選択の終わり。選んであった文字は消さない（consume を立てたときだけ s に置き換える）。
   // from/to を渡せば、入れたあとに s の中のその範囲を選んでおく
   // （仮の文字を入れて選んでおき、そのまま貼り付けか打ち込みで埋めてもらうため）。省けば s の直後に置く。

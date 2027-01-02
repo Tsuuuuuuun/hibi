@@ -403,7 +403,7 @@ function writeImageCache(cache) {
   fs.writeFileSync(IMG_CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
 }
 
-// 書く画面が R2 に置いた写真の寸法を先に覚えておく。次のビルドで resolveRemoteImages が取りに行かないで済む。
+// エディタが R2 に置いた写真の寸法を先に覚えておく。次のビルドで resolveRemoteImages が取りに行かないで済む。
 function rememberImageSize(url, size) {
   const cache = readImageCache();
   cache[url] = size;
@@ -1249,7 +1249,7 @@ await build();
 
 if (process.argv.includes('--watch')) {
   // 変更を 100ms でまとめて再ビルド。書きかけでパースに失敗しても watch は続ける。
-  // 書く画面はこの完了を待ってから保存を返すので、待てるように Promise を返す。
+  // エディタはこの完了を待ってから保存を返すので、待てるように Promise を返す。
   let timer = null;
   let waiting = [];
   const rebuild = () => new Promise(resolve => {
@@ -1266,7 +1266,7 @@ if (process.argv.includes('--watch')) {
     fs.watch(target, { recursive: true }, rebuild);
   }
 
-  // 書く画面（/_write）。確認サーバのときだけ積む。
+  // 日ページに載せるエディタの口（/_write/）。確認サーバのときだけ積む。
   // 同期（deploy）は content/ → site/ を見ているときだけ。npm run ref の一時ディレクトリでは出さない。
   const { editorHandler, local, INJECT } = await import('./scripts/editor.mjs');
   const canDeploy = !process.env.HIBI_CONTENT && !process.env.HIBI_OUT;
@@ -1309,6 +1309,5 @@ if (process.argv.includes('--watch')) {
       .end(inject(req, file, fs.readFileSync(file)));
   }).listen(port, () => {
     console.log(`watching ${rel(CONTENT)}/ assets/ site.config.json — http://localhost:${port}`);
-    console.log(`書く画面: http://localhost:${port}/_write`);
   });
 }

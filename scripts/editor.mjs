@@ -1,7 +1,6 @@
-// 「書く画面」のサーバ。build.mjs の --watch のときだけ、確認サーバに /_write として乗る。
+// 日ページに載せるエディタ（scripts/edit.js）の相手をするサーバ。build.mjs の --watch のときだけ、確認サーバに /_write/ として乗る。
 // content/YYYY/MM/DD/HH-MM.md を読み書きするだけで、記事の組み立ては build.mjs に任せる。
-//
-//   http://localhost:8888/_write
+// 画面は持たない。あるのは edit.js が呼ぶ口（post・entry・image・deploy）と、edit.js・edit.css そのものを返す口だけ。
 //
 // 保存すると再ビルドの完了を待ってから返すので、返ったときにはもう日ページが新しい。
 //
@@ -17,7 +16,8 @@ import { randomInt } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const PAGE = path.join(HERE, 'editor.html')
+// 口はすべてこの下に置く。
+const PREFIX = '/_write/'
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const TIME_RE = /^(\d{2}):(\d{2})$/
@@ -45,42 +45,6 @@ function badTarget(date, time) {
 
 const dayDir = (root, date) => path.join(root, ...date.split('-'))
 const entryFile = (root, date, time) => path.join(dayDir(root, date), `${time.replace(':', '-')}.md`)
-
-const subdirs = (dir, re) => fs.readdirSync(dir)
-  .filter((f) => re.test(f) && fs.statSync(path.join(dir, f)).isDirectory())
-  .sort()
-
-// 一覧に出す一行。本文の最初の行から、記法の印だけ落として拾う。
-function excerpt(file) {
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const s = line.trim()
-    if (!s) continue
-    return s
-      .replace(/^!\[(.*)\]\(.+\)$/, (_, cap) => `写真${cap ? `（${cap}）` : ''}`)
-      .replace(/^[>\-]\s*/, '')
-      .slice(0, 60)
-  }
-  return ''
-}
-
-// 日付は新しい順、同じ日の中は時刻順（月ページと同じ並び）
-function listEntries(root) {
-  const days = []
-  if (!fs.existsSync(root)) return days
-  for (const y of subdirs(root, /^\d{4}$/)) {
-    for (const m of subdirs(path.join(root, y), /^\d{2}$/)) {
-      for (const d of subdirs(path.join(root, y, m), /^\d{2}$/)) {
-        const dir = path.join(root, y, m, d)
-        const times = fs.readdirSync(dir)
-          .filter((f) => /^\d{2}-\d{2}\.md$/.test(f))
-          .sort()
-          .map((f) => ({ time: f.slice(0, 5).replace('-', ':'), excerpt: excerpt(path.join(dir, f)) }))
-        if (times.length) days.push({ date: `${y}-${m}-${d}`, times })
-      }
-    }
-  }
-  return days.sort((a, b) => b.date.localeCompare(a.date))
-}
 
 // 名前は貼った日時（サーバの時計）。記事の日とは無関係な、ただのタイムスタンプ。
 // 記事の日を含めないので、本文の日付を後から動かしても写真は迷子にならない。
@@ -182,7 +146,7 @@ export const local = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(
 
 // 日ページに載せるエディタ。確認サーバが .html を返すときに </body> の直前へ差す。
 // assets/ に置くと site/ に写って公開されてしまうので、scripts/ に置いて /_write/ から返す。
-export const INJECT = '<link rel="stylesheet" href="/_write/edit.css">\n<script src="/_write/edit.js" defer></script>\n'
+export const INJECT = `<link rel="stylesheet" href="${PREFIX}edit.css">\n<script src="${PREFIX}edit.js" defer></script>\n`
 const INJECT_FILES = { 'edit.js': ['edit.js', 'text/javascript; charset=utf-8'], 'edit.css': ['edit.css', 'text/css; charset=utf-8'] }
 
 // npm run new と同じ意味論。無ければ作る、空なら書く、あれば空行を挟んで後ろに足す。
@@ -199,16 +163,16 @@ function appendEntry(file, body) {
   return 'appended'
 }
 
-// build.mjs の確認サーバから呼ぶ。/_write を受け持ったら true を返す。
+// build.mjs の確認サーバから呼ぶ。/_write/ の下を受け持ったら true を返す。
 export function editorHandler(ctx) {
   // 起動時に一度だけ読む。設定が足りないときはここで止まる（写真を貼ってから気付くより早い）
   const r2 = r2Config(ctx.root)
   if (r2) console.log(`images: R2 ${r2.bucket} → ${r2.url}/${IMG}/`)
   else console.log('images: HIBI_R2_BUCKET がないので写真は置けない')
   return async function handle(req, res, url) {
-    if (url !== '/_write' && !url.startsWith('/_write/')) return false
+    if (!url.startsWith(PREFIX)) return false
     if (!local(req)) {
-      json(res, 403, { error: '書く画面はこの機械からだけ' })
+      json(res, 403, { error: '書く口はこの機械からだけ' })
       return true
     }
     try {
@@ -224,24 +188,12 @@ export function editorHandler(ctx) {
 
 async function route(req, res, url, { content, rebuild, root, canDeploy, r2, measureImage, rememberImageSize }) {
   const query = new URL(req.url, 'http://localhost').searchParams
-  const endpoint = url.replace(/^\/_write\/?/, '')
-
-  // 画面そのもの。読むたびにファイルから読むので、いじったら再読み込みで反映される。
-  if (endpoint === '') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fs.readFileSync(PAGE))
-    return
-  }
+  const endpoint = url.slice(PREFIX.length)
 
   // 日ページに注入するエディタ。読むたびにファイルから読むので、いじったら再読み込みで反映される。
   if (INJECT_FILES[endpoint] && req.method === 'GET') {
     const [name, type] = INJECT_FILES[endpoint]
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(fs.readFileSync(path.join(HERE, name)))
-    return
-  }
-
-  // 画面が起動時に一度だけ聞く。確認用のビルド（npm run ref）では同期ボタンを出さない。
-  if (endpoint === 'config' && req.method === 'GET') {
-    json(res, 200, { deploy: canDeploy })
     return
   }
 
@@ -260,11 +212,6 @@ async function route(req, res, url, { content, rebuild, root, canDeploy, r2, mea
     } finally {
       deploying = false
     }
-    return
-  }
-
-  if (endpoint === 'entries' && req.method === 'GET') {
-    json(res, 200, { days: listEntries(content) })
     return
   }
 

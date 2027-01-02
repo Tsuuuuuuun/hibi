@@ -136,7 +136,6 @@ https://maps.app.goo.gl/xxxx                                    ← 共有リン
 ### その他の執筆方法
 
 - **コマンドライン**: `npm run new "梅雨明け。"` や `npm run new -- -d ...` でターミナルから直接作成。
-- **3ペイン Web エディタ（`/_write`）**: 過去記事一覧・本文・プレビューを並べて見直せるエディタ（`http://localhost:8888/_write`）も利用可能。
 
 詳しい内部設計やネットワーク構成は [docs/architecture.md](docs/architecture.md#執筆インターフェース) を参照してください。
 

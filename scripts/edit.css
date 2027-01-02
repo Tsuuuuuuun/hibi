@@ -211,7 +211,7 @@ html:has(dialog.edit[open]) { overflow: hidden; }
 .edit-foot .edit-delete.is-armed { background: #B23A3A; color: var(--bg); border-color: #B23A3A; }
 .edit-note.is-warn { color: #B23A3A; white-space: normal; }
 
-/* 写真を落とすあいだは本文欄の地を変える（_write と同じ色） */
+/* 写真を落とすあいだは本文欄の地を変える */
 dialog.edit.is-dropping .edit-text { background: #F3F6FA; }
 
 /* 書いたあとに出るトースト。左下に置き、右下の投稿ボタンと重ねない。同期が通るか × で閉じるまで残る */
